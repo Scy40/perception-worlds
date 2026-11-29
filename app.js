@@ -1,16 +1,17 @@
 import { pilotLamp, pathX, floorAt } from './cabin-route.mjs?survey=9';
 import * as THREE from './vendor/three.module.js';
 import { ReachGrab, EyeAim, Pinch, handCursor } from './gesture.mjs?survey=2';
-import { ECHO_DURATION, keepDockClear, makePond, shore } from './pond.mjs?survey=10';
+import { ECHO_DURATION, fireflyEchoStrength, keepDockClear, makePond, shore } from './pond.mjs?survey=13';
 import { eyeCenter, HeadWindow, WindowProjection, quietLook, followAngle } from './window-view.mjs?survey=9';
 
 const $ = id => document.getElementById(id);
 const enableSound = $('enableSound');
 const anomalyArrow=$('anomalyMarker');
-const findingBubble=$('findingBubble');
+const findingBubble=$('findingBubble'), findingOutline=$('findingOutline');
+const findingCue=$('findingCue'), findingEdge=$('findingEdge'), findingRecord=$('findingRecord');
 const surveyDock=$('surveyDock'), surveyList=$('surveyList'), surveyToggle=$('surveyListToggle');
 const surveyPrimary=$('surveyPrimary'), surveyCompare=$('surveyCompare');
-const surveyControls=['surveyPrimary','surveyCompare','surveyListToggle','anomalyMarker'];
+const surveyControls=['surveyPrimary','surveyCompare','surveyListToggle','anomalyMarker','findingRecord'];
 for(const id of surveyControls)$(id).addEventListener('click',()=>chapterAction(id));
 $('backDoor').addEventListener('click',()=>chapterAction('backDoor'));
 const video = $('camera');
@@ -56,7 +57,7 @@ let stream,hand,face,facePoints,handPoints,house;
 let audio,gain,habitat,nextBird=0,soundOn=true;
 let phase='idle',phaseAt=0,started=false,foundCount=0,phaseTime=0,gameTime=0;
 let yaw=0,pitch=0,turnTo=0,tiltTo=0,headYaw=0,headTilt=0,echo=0,pulse=null,nextEcho=0;
-let flightStart=new THREE.Vector3(),destination=new THREE.Vector3();
+const flightStart=new THREE.Vector3(),destination=new THREE.Vector3(),flightDirection=new THREE.Vector3();
 let lastFrame=performance.now(),lastFaceAt=-Infinity,lastHandAt=-Infinity,lastVideo=-1,faceNext=true;
 
 let faceHold=420, handHold=400, previousFace=-Infinity, previousHand=-Infinity;
@@ -67,7 +68,7 @@ let screen=null,palm=null,ready=false,lockUntil=0,missUntil=0,anchored=false;
 let cameraBusy=false, retryAt=0, startupProblem='', generation=0;
 let introDrawn=false;
 
-const tasks={daylight:'沿湖看日落',firstEcho:'听第一声回声',discovery:'发现萤火虫',hunt:'张手靠近，合手接住萤火虫',found:'张开手，让它带路',flight:'循着回声与光迹前进',end:'前往巡检灯',descent:'沿玻璃坡道进入水下温室',observe:'先看铃兰的外形',teach:'扫描并比对铃兰',choose:'自由选择下一处花台',walk:'沿步道前往花台',inspect:'每个花台归档一处发现',complete:'自由探索'};
+const tasks={daylight:'沿湖看日落',firstEcho:'听第一声回声',discovery:'发现萤火虫',hunt:'张手靠近，合手接住萤火虫',found:'张开手，让它带路',flight:'循着回声前进',end:'前往巡检灯',descent:'沿玻璃坡道进入水下温室',observe:'先看铃兰的外形',teach:'扫描并比对铃兰',choose:'自由选择下一处花台',walk:'沿步道前往花台',inspect:'每个花台归档一处发现',complete:'自由探索'};
 function headingTo(target){
   const dx=target.x-explorer.x,dz=target.z-explorer.z;
   const angle=Math.atan2(-dx,-dz)-yaw;
@@ -76,18 +77,20 @@ function headingTo(target){
 }
 let saved=false;
 try{saved=localStorage.getItem('lotus-bay:glasshouse')==='1';}catch{}
-let menu=false, focusPlant=null, viewed=null, dwell=0, actionKey='';
+let menu=false, focusPlant=null, viewed=null, handSpecimen=null, dwell=0, actionKey='';
+let revealedFinding=null, announcedFinding=null, illustratedFinding=null;
+let cursorPosition={x:.5,y:.5};
 let reviewing=false,viewHeight=innerHeight;
 const checkpoints=['backDoor','fromBay','fromHouse','resumeRun'];
-function resetFocus(){focusPlant=viewed=null;dwell=0;ready=false;detector.reset();screen=null;}
+function resetFocus(){focusPlant=viewed=handSpecimen=revealedFinding=announcedFinding=illustratedFinding=null;dwell=0;ready=false;detector.reset();screen=null;}
 function openMenu(open){
   menu=open;ready=false;pinch.reset();
-  if(anomalyArrow)anomalyArrow.hidden=true;
+  anomalyArrow.hidden=findingOutline.hidden=true;
   findingBubble.hidden=true;
   surveyDock.inert=open;
   $('menuTitle').textContent=phase==='complete'?'温室 · 自由探索':'选择体验起点';
   $('fromBay').textContent=phase==='complete'?'回到睡莲湾':'从睡莲湾开始';actionKey='';detector.reset();silence();
-  $('plantLabels').hidden=open;$('guideText').hidden=open;$('echoStatus').hidden=open;$('aimDot').hidden=true;
+  $('plantLabels').hidden=open;$('guideText').hidden=open;$('echoStatus').hidden=open;
   $('chapterMenu').hidden=!open;$('marker').hidden=open;$('fromHouse').classList.toggle('locked',!saved);
   $('fromHouse').textContent=saved?(phase==='complete'?'再巡检一次':'从温室开始'):'到达温室后解锁';
   $('resumeRun').textContent=phase==='complete'?'继续探索':'继续当前体验';
@@ -96,7 +99,12 @@ function openMenu(open){
 }
 function chapterAction(id){
   if(id==='surveyListToggle'){setSurveyList(surveyList.hidden);return;}
-  if(id==='surveyCompare'||id==='anomalyMarker'){comparePlant();return;}
+  if(id==='anomalyMarker'){toggleFinding();return;}
+  if(id==='surveyCompare'){
+    if(revealedFinding===viewed)comparePlant();else toggleFinding();
+    return;
+  }
+  if(id==='findingRecord'){recordFinding();return;}
   if(id==='surveyPrimary'){useSurveyPrimary();return;}
   if(id==='backDoor'){openMenu(true);return;}
   if(id==='fromHouse'&&!saved)return;
@@ -115,7 +123,8 @@ function controlAt(point){
   if(menu)return checkpoints.slice(1).find(id=>hitControl(id,point))||'';
   if(!greenhousePhase())return hitControl('backDoor',point);
   if(pinch.target==='anomalyMarker'&&!anomalyArrow.hidden&&!anomalyArrow.disabled)return 'anomalyMarker';
-  return hitControl('anomalyMarker',eyes.point)||['backDoor',...surveyControls].find(id=>hitControl(id,point))||'';
+  if(pinch.target==='findingRecord'&&!findingBubble.hidden&&!findingRecord.hidden&&!findingRecord.disabled)return 'findingRecord';
+  return ['backDoor',...surveyControls].find(id=>hitControl(id,point))||'';
 }
 function menuHand(now,pressed,id){
   if(actionKey!==id){detector.reset();actionKey=id;}
@@ -127,8 +136,8 @@ function menuHand(now,pressed,id){
 }
 const stationNames = ['育苗台', '水培台'];
 const stationViews = [
-  {z:-31.7, aim:new THREE.Vector3(-.92,-4.14,-33.15)},
-  {z:-37.2, aim:new THREE.Vector3(2.30,-4.14,-38.5)}
+  {z:-29.25, aim:new THREE.Vector3(-.43,-4.10,-33.30)},
+  {z:-34.3, aim:new THREE.Vector3(2.08,-4.10,-38.25)}
 ];
 const junctionZ = -27.65;
 const entranceAim = new THREE.Vector3(.02,-4.05,-33);
@@ -166,6 +175,7 @@ async function enterHouse(){
   }finally{enteringHouse=false;}
   startup.done();$('intro').hidden=true;
   house.restartSurvey();house.open();house.arrange();
+  cursorPosition={x:.5,y:.5};palm=null;pinch.reset();
   try{localStorage.setItem('lotus-bay:glasshouse','1');}catch{}
   saved=true;
   resetFocus();station=-1;scanning=chosenSign=null;reviewing=false;pulse=null;echo=0;
@@ -176,7 +186,7 @@ async function enterHouse(){
 }
 function labelsReady(){
   const root=$('plantLabels');root.replaceChildren();
-  anomalyArrow.hidden=true;
+  anomalyArrow.hidden=findingOutline.hidden=true;
   for(const item of [...house.pots,...stationSigns,crossSign,returnSign]){
     const tag=document.createElement('button');
     tag.type='button';tag.className='plantLabel';tag.hidden=true;root.appendChild(tag);item.tag=tag;
@@ -216,13 +226,26 @@ function markPlant(p){
   note(0,850,.16,.14);note(.15,1140,.19,.12);
 }
 function moveStation(next){
-  if(anomalyArrow)anomalyArrow.hidden=true;
-  station=next;reviewing=false;viewed=focusPlant=chosenSign=null;focusAge=0;
+  anomalyArrow.hidden=findingOutline.hidden=true;
+  station=next;reviewing=false;viewed=focusPlant=chosenSign=revealedFinding=null;focusAge=0;
   house.clearReading();house.setFocus(null);
+  if(next<0)house.setRadar(false);
   changePhase('walk');
+}
+function toggleFinding(){
+  if(menu||scanning||house.changingView()||!viewed?.scanned||!viewed.extra)return;
+  revealedFinding=revealedFinding===viewed?null:viewed;
+}
+function recordFinding(){
+  if(!viewed?.scanned||!viewed.extra||viewed.marked||scanning||house.changingView()||menu)return;
+  markPlant(viewed);
+  revealedFinding=null;
+  reviewing=false;
+  house.setRadar(false);
 }
 function comparePlant(){
   if(menu||scanning||house.changingView()||!viewed?.scanned||!viewed.extra)return;
+  revealedFinding=viewed;
   reviewing=house.radarEnabled();
   house.setRadar(!reviewing,undefined,true);
 }
@@ -234,7 +257,7 @@ function useSurveyPrimary(){
     house.clearReading();house.setFocus(null);
     house.setRadar(false);changePhase('exitWalk');return;
   }
-  if(!chosenSign&&viewed?.extra&&!viewed.marked){markPlant(viewed);return;}
+  if(!chosenSign&&viewed?.extra&&!viewed.marked){recordFinding();return;}
   confirmHouse(true);
 }
 function confirmHouse(explicit=false){
@@ -243,7 +266,7 @@ function confirmHouse(explicit=false){
   if(chosenSign){moveStation(chosenSign.station);return;}
   const p=focusPlant||(explicit?viewed:null);
   if(!p || !['teach','inspect','complete'].includes(phase) || (p.demo && p.scanned))return;
-  if(p.scanned && p.extra && !p.marked && viewed===p && house.radarEnabled()){markPlant(p);return;}
+  if(p.scanned&&p.extra&&viewed===p&&!p.marked){revealedFinding=p;return;}
   const entering=!house.radarEnabled();
   scanning=p;house.scanAt(entering?plantPoint(p):explorer,p);
   if(entering)scanSound();
@@ -268,7 +291,7 @@ function progressHouse(dt){
     if(station>=0){
       const right=new THREE.Vector3(explorer.z-aim.z,0,aim.x-explorer.x).normalize();
       crossSign.station=1-station;
-      crossSign.name=station===0?'水培台 →':'← 育苗台';
+      crossSign.name=stationNames[crossSign.station];
       crossSign.point.copy(aim).addScaledVector(right,station===0?.82:-.82);
       crossSign.point.y+=.48;
       returnSign.point.copy(aim);returnSign.point.y-=.61;
@@ -277,54 +300,74 @@ function progressHouse(dt){
   }
   if(phase==='exitWalk'&&Math.abs(dest-explorer.z)<.05)changePhase('exitReady');
   if(scanning&&house.scanReady()){
+    if(viewed!==scanning)revealedFinding=null;
     viewed=scanning;scanning.scanned=true;
     scanning=null;
   }
   if(phase==='teach'&&house.teacher.scanned&&house.scanReady()){
-    resetFocus();focusAge=0;changePhase('choose');
+    resetFocus();focusAge=0;house.setRadar(false);changePhase('choose');
   }
 }
 function observeBeds(dt){
   let candidate=null, best=Infinity;
-  const gaze=eyes.point;
+  handSpecimen=null;
   const old=focusPlant||chosenSign;
   const items=[...house.pots,...stationSigns,crossSign,returnSign];
+  const overview=phase==='choose';
+  const overviewPlants=overview ? [...house.pots.filter(p=>p.station===0&&p.kind==='鹿角蕨'),
+    house.pots.find(p=>p.station===1&&!p.extra)] : [];
   for(const item of items){
     const sign=!!item.point;
+    const hanging=sign&&stationSigns.includes(item);
     const allowed=sign?(item===returnSign?['inspect','complete'].includes(phase):item===crossSign?['inspect','complete'].includes(phase):phase==='choose'):
-      item.demo?phase==='teach':station===item.station&&['inspect','complete'].includes(phase);
+      item.demo?phase==='teach':overview?overviewPlants.includes(item):station===item.station&&['inspect','complete'].includes(phase);
     if(!allowed){item.tag.hidden=true;continue;}
+    const caption=sign?item.name:specimenTag(item);
+    if(item.tag.textContent!==caption)item.tag.textContent=caption;
+    if(!sign){
+      const state=item===scanning?'检测中':item.marked?'◆ 异常已记录':!item.scanned?'待检测':item.extra?'发现异常':'✓ 已检测 · 正常';
+      if(item.tag.dataset.status!==state){
+        item.tag.dataset.status=state;
+        item.tag.classList.toggle('checkedNormal',item.scanned&&!item.extra&&item!==scanning);
+        item.tag.classList.toggle('unchecked',!item.scanned&&item!==scanning);
+        item.tag.classList.toggle('recorded',item.marked);
+        item.tag.setAttribute('aria-label',caption+' · '+state);
+      }
+    }
+    const name=sign?item.name:item.demo?item.kind:stationNames[item.station]+' · '+specimenLabel(item);
+    if(item.tag.title!==name)item.tag.title=name;
     const pt=projectTarget(sign?item.point:plantPoint(item));
-    const visible=item===returnSign||pt.inside;
+    const visible=hanging||item===returnSign||pt.inside;
     item.tag.hidden=!visible;
     if(!visible)continue;
     item.tag.classList.toggle('returnControl',item===returnSign);
     item.tag.classList.toggle('specimenTag',!sign);
+    item.tag.classList.toggle('stationTag',sign&&item!==returnSign);
+    item.tag.classList.toggle('hangingSign',hanging);
+    item.tag.classList.toggle('crossSign',item===crossSign);
     item.tag.classList.toggle('tagLeft',!sign&&pt.x>.55);
-    item.tag.style.left=item===returnSign?'68%':pt.x*100+'%';item.tag.style.top=item===returnSign?'8%':pt.y*100+'%';
-    item.tag.classList.toggle('discovery',!!(item.scanned && item.extra));
-    const caption=sign?item.name:specimenTag(item);
-    if(item.tag.textContent!==caption)item.tag.textContent=caption;
-    const name=sign?item.name:item.demo?item.kind:stationNames[item.station]+' · '+specimenLabel(item);
-    if(item.tag.title!==name)item.tag.title=name;
-    item.tag.disabled=!!scanning||reviewing||house.changingView();
+    item.tag.style.left=hanging?(item.station===0?'27.5%':'72.5%'):item===returnSign?'68%':pt.x*100+'%';
+    item.tag.style.top=hanging?'29%':
+      item===returnSign?'8%':pt.y*100+'%';
+    item.tag.classList.toggle('discovery',!!(item.scanned&&item.extra&&!item.marked));
+    item.tag.disabled=!!scanning||reviewing||house.changingView()||(overview&&!sign);
   }
   // Position every label first, then read hit boxes in one layout pass.
   if(scanning)candidate=scanning;
-  else if(old && pinch.target===old)candidate=old;
+  else if(old && pinch.target===old)candidate=handSpecimen=old;
   else{
-    const visible=items.filter(item=>!item.tag.hidden).map(item=>[item,item.tag.getBoundingClientRect()]);
-    for(const sight of [gaze,palm]){
-      if(!sight)continue;
-      const reach=sight===gaze?clamp(innerHeight*.10,44,84):clamp(innerHeight*.042,24,42);
-      const px=sight.x*innerWidth,py=sight.y*innerHeight;
-      for(const [item,bounds] of visible){
+    if(palm){
+      const reach=clamp(innerHeight*.042,24,42);
+      const px=palm.x*innerWidth,py=palm.y*innerHeight;
+      for(const item of items){
+        if(item.tag.hidden||item.tag.disabled)continue;
+        const bounds=item.tag.getBoundingClientRect();
         const gap=Math.hypot(Math.max(bounds.left-px,0,px-bounds.right),Math.max(bounds.top-py,0,py-bounds.bottom));
         const center=Math.hypot(px-(bounds.left+bounds.right)/2,py-(bounds.top+bounds.bottom)/2);
         const score=gap+center*.22;
         if(gap<reach && score<best){candidate=item;best=score;}
       }
-      if(candidate)break;
+      handSpecimen=candidate;
     }
     if(candidate!==nextHouseFocus){
       nextHouseFocus=candidate;
@@ -336,7 +379,7 @@ function observeBeds(dt){
     }else if(!old && nextHouseFocusAge<.16)candidate=null;
   }
   // Hold an unresolved finding while the visitor looks from the plant to its controls.
-  if(!scanning&&!candidate?.point&&viewed?.extra&&(reviewing||!viewed.marked))candidate=viewed;
+  if(!scanning&&!candidate&&viewed?.extra&&(reviewing||!viewed.marked))candidate=viewed;
   focusAge=old===candidate?focusAge+dt:0;
   focusPlant=candidate?.group?candidate:null;
   chosenSign=candidate?.point?candidate:null;
@@ -350,17 +393,40 @@ function observeBeds(dt){
 
 
 function showAnomalyHint(){
-  anomalyArrow.hidden=true;
   const plant=viewed;
-  if(scanning||!plant?.scanned||!plant.extra||plant.station!==station)return;
-  const tip=projectTarget(plant.group.localToWorld(plant.target.clone()));
-  if(!tip.inside)return;
-  anomalyArrow.style.left=tip.x*100+'%';anomalyArrow.style.top=tip.y*100+'%';
-  anomalyArrow.classList.toggle('markerLeft',tip.x>.72);
+  if(scanning||!plant?.scanned||!plant.extra||(plant.marked&&revealedFinding!==plant)||plant.station!==station||chosenSign||
+      !surveyList.hidden||!projectTarget(plant.group.localToWorld(plant.target.clone())).inside){
+    anomalyArrow.hidden=findingOutline.hidden=true;
+    return;
+  }
+  const {left,right,top,bottom,rows}=findingBounds(plant);
+  findingOutline.style.left=left+'px';
+  findingOutline.style.top=top+'px';
+  findingOutline.style.width=(right-left)+'px';
+  findingOutline.style.height=(bottom-top)+'px';
+  findingEdge.setAttribute('d',leafOutline(rows,left,top));
+  findingOutline.hidden=false;
+
+  const markerLeft=right+114>innerWidth;
+  const anchor=rows[Math.floor(rows.length*.40)];
+  anomalyArrow.style.left=(markerLeft?anchor.left-4:anchor.right+4)+'px';
+  anomalyArrow.style.top=anchor.y+'px';
+  anomalyArrow.classList.toggle('markerLeft',markerLeft);
   anomalyArrow.disabled=house.changingView();
-  const label=reviewing?'回到雷达对照':'用肉眼复看异常';
-  if(anomalyArrow.getAttribute('aria-label')!==label)anomalyArrow.setAttribute('aria-label',label);
   anomalyArrow.hidden=false;
+  anomalyArrow.classList.toggle('hot',!!hitControl('anomalyMarker',palm));
+  if(announcedFinding!==plant){
+    announcedFinding=plant;
+    if(!reducedMotion)anomalyArrow.querySelector('.anomalyIcon').animate(
+      [{transform:'translateY(0)'},{transform:'translateY(-5px)'},{transform:'translateY(0)'}],
+      {duration:420,easing:'ease-out'}
+    );
+  }
+  const opened=revealedFinding===plant;
+  anomalyArrow.setAttribute('aria-expanded',String(opened));
+  const label=opened?'收起异常对照':'点击查看异常';
+  if(anomalyArrow.getAttribute('aria-label')!==label)anomalyArrow.setAttribute('aria-label',label);
+  writeLabel(findingCue,opened?'收起对照':'发现异常');
 }
 const findingSummaries={
   '鹿角蕨':'原来的两叉叶尖展开成了扇形。',
@@ -368,29 +434,92 @@ const findingSummaries={
   '铃兰':'原先长钟形花的位置，展开了叶片。',
   '披针叶草':'高叶底部多出了一簇短芽。'
 };
-const findingCorner=new THREE.Vector3();
+const findingPoint=new THREE.Vector3();
+const findingProjection=new THREE.Matrix4();
+const findingSamples=new Float32Array(1200);
 function findingBounds(plant){
-  const bounds={left:Infinity,right:-Infinity,top:Infinity,bottom:-Infinity};
-  for(const cloud of [plant.warningCloud,plant.archiveCloud]){
-    const geometry=cloud.geometry;
-    if(!geometry.boundingBox)geometry.computeBoundingBox();
-    const {min,max}=geometry.boundingBox;
-    for(const x of [min.x,max.x])for(const y of [min.y,max.y])for(const z of [min.z,max.z]){
-      findingCorner.set(x,y,z).project(camera);
-      const px=(.5+findingCorner.x*.5)*innerWidth,py=(.5-findingCorner.y*.5)*viewHeight;
-      bounds.left=Math.min(bounds.left,px);bounds.right=Math.max(bounds.right,px);
-      bounds.top=Math.min(bounds.top,py);bounds.bottom=Math.max(bounds.bottom,py);
-    }
+  const positions=plant.warningCloud.geometry.attributes.position;
+  findingProjection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity,length=0;
+  const stride=Math.max(1,Math.ceil(positions.count/(findingSamples.length/2)));
+  for(let i=0;i<positions.count;i+=stride){
+    findingPoint.fromBufferAttribute(positions,i).applyMatrix4(findingProjection);
+    const x=(.5+findingPoint.x*.5)*innerWidth,y=(.5-findingPoint.y*.5)*viewHeight;
+    findingSamples[length++]=x;
+    findingSamples[length++]=y;
+    left=Math.min(left,x);right=Math.max(right,x);
+    top=Math.min(top,y);bottom=Math.max(bottom,y);
   }
-  return bounds;
+  const rowHeight=Math.max(2,(bottom-top)/30);
+  const rows=Array.from({length:Math.floor((bottom-top)/rowHeight)+1},(_,i)=>({
+    left:Infinity,right:-Infinity,y:Math.min(bottom,top+(i+.5)*rowHeight)
+  }));
+  for(let i=0;i<length;i+=2){
+    const x=findingSamples[i],y=findingSamples[i+1];
+    const row=rows[clamp(Math.floor((y-top)/rowHeight),0,rows.length-1)];
+    row.left=Math.min(row.left,x);
+    row.right=Math.max(row.right,x);
+  }
+  return {left:left-6,right:right+6,top:top-6,bottom:bottom+6,rows:rows.filter(row=>Number.isFinite(row.left))};
+}
+function leafOutline(rows,left,top){
+  const first=rows[0],last=rows.at(-1);
+  const right=rows.map(row=>({x:row.right+4,y:row.y}));
+  const outline=[{x:(first.left+first.right)/2,y:first.y-4},...right,
+    {x:(last.left+last.right)/2,y:last.y+4},...rows.slice().reverse().map(row=>({x:row.left-4,y:row.y}))];
+  const point=(x,y)=>((x-left).toFixed(1)+' '+(y-top).toFixed(1));
+  const midpoint=(a,b)=>point((a.x+b.x)/2,(a.y+b.y)/2);
+  let path='M '+midpoint(outline.at(-1),outline[0]);
+  for(let i=0;i<outline.length;i++){
+    const current=outline[i],next=outline[(i+1)%outline.length];
+    path+=' Q '+point(current.x,current.y)+' '+midpoint(current,next);
+  }
+  return path+' Z';
+}
+const comparisonCamera=new THREE.PerspectiveCamera(42,160/104,.05,8);
+const comparisonOffset=new THREE.Vector3(1.55,.73,2.95);
+function drawFindingComparison(plant){
+  if(illustratedFinding===plant)return;
+  illustratedFinding=plant;
+  const images=[$('findingPast'),$('findingCurrent')];
+  comparisonCamera.position.copy(plant.group.position).add(comparisonOffset);
+  comparisonCamera.lookAt(plantPoint(plant));
+  comparisonCamera.updateMatrixWorld();
+  const pointSets=[plant.archiveCloud,plant.warningCloud].map(cloud=>{
+    const source=cloud.geometry.attributes.position;
+    const points=[];
+    const stride=Math.max(1,Math.floor(source.count/480));
+    for(let i=0;i<source.count;i+=stride){
+      findingPoint.fromBufferAttribute(source,i).project(comparisonCamera);
+      points.push({x:findingPoint.x*images[0].width,y:-findingPoint.y*images[0].height});
+    }
+    return points;
+  });
+  let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+  for(const points of pointSets)for(const {x,y} of points){
+    left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+  }
+  const {width,height}=images[0];
+  const scale=Math.min((width-24)/Math.max(1,right-left),(height-18)/Math.max(1,bottom-top));
+  pointSets.forEach((points,index)=>{
+    const pen=images[index].getContext('2d');
+    pen.clearRect(0,0,width,height);
+    pen.fillStyle=index?'#ffd196b0':'#9ed8e9a0';
+    for(const {x,y} of points)pen.fillRect(width/2+(x-(left+right)/2)*scale,
+      height/2+(y-(top+bottom)/2)*scale,1.5,1.5);
+  });
 }
 function placeFindingBubble(){
   const plant=viewed;
-  if(anomalyArrow.hidden||!surveyList.hidden||chosenSign||!plant){findingBubble.hidden=true;return;}
-  writeLabel($('findingTitle'),plant.finding[0]);
+  if(anomalyArrow.hidden||revealedFinding!==plant){findingBubble.hidden=true;return;}
+  writeLabel($('findingTitle'),specimenLabel(plant)+' · '+plant.finding[0]);
   writeLabel($('findingText'),findingSummaries[plant.kind]);
+  writeLabel($('findingStatus'),plant.marked?'异常已记录':'发现异常');
+  findingRecord.hidden=plant.marked;
+  findingRecord.disabled=house.changingView();
+  drawFindingComparison(plant);
   findingBubble.hidden=false;
-  const bounds=findingBounds(plant);
+  const bounds=findingOutline.getBoundingClientRect();
   const {offsetWidth:width,offsetHeight:height}=findingBubble;
   const [route,preview,status]=[document.querySelector('.route'),$('cameraPreview'),surveyDock];
   const obstacles=[bounds,anomalyArrow.getBoundingClientRect(),route.getBoundingClientRect(),
@@ -398,18 +527,23 @@ function placeFindingBubble(){
   for(const tag of $('plantLabels').children)if(!tag.hidden)obstacles.push(tag.getBoundingClientRect());
   const top=clamp(bounds.top,42,Math.max(42,viewHeight-height-12));
   const left=clamp((bounds.left+bounds.right-width)*.5,12,innerWidth-width-12);
-  const spots=[[bounds.right+28,top],[bounds.left-width-28,top],
+  const right=innerWidth-width-24;
+  const lower=clamp(bounds.top+52,42,Math.max(42,viewHeight-height-12));
+  const higher=clamp(bounds.top-70,42,Math.max(42,viewHeight-height-12));
+  const spots=[[right,top],[right,lower],[right,higher],[bounds.right+24,top],[bounds.left-width-24,top],
     [left,bounds.top-height-16],[left,bounds.bottom+16]];
-  const position=spots.find(([x,y])=>x>=12&&x+width<=innerWidth-12&&y>=42&&y+height<=viewHeight-10&&
-    obstacles.every(r=>r.right<=r.left||x+width+6<=r.left||x-6>=r.right||y+height+6<=r.top||y-6>=r.bottom));
-  if(!position){findingBubble.hidden=true;return;}
+  const fits=([x,y])=>x>=12&&x+width<=innerWidth-12&&y>=42&&y+height<=viewHeight-10;
+  const position=spots.filter(fits).find(([x,y])=>
+    obstacles.every(r=>r.right<=r.left||x+width+6<=r.left||x-6>=r.right||y+height+6<=r.top||y-6>=r.bottom))
+    || spots.filter(fits).find(([x,y])=>x+width<=bounds.left||x>=bounds.right||y+height<=bounds.top||y>=bounds.bottom)
+    || [left,42];
   findingBubble.style.left=position[0]+'px';findingBubble.style.top=position[1]+'px';
 }
 function houseTarget(){
   if(scanning||reviewing||house.changingView())return null;
-  if(chosenSign)return chosenSign;
+  if(!palm||handSpecimen!==(chosenSign||focusPlant))return null;
   if(focusPlant?.demo && focusPlant.scanned)return null;
-  return focusPlant;
+  return handSpecimen;
 }
 function drawPinchRing(now,target){
   const cursor=$('palm'),done=now<ringFlashUntil;
@@ -695,14 +829,15 @@ function changePhase(next,now=gameTime) {
   lockUntil=missUntil=0; ready=false;
   if(next!=='found')detector.reset();
   $('mode').textContent=greenhousePhase()?'水下观测舱':
-    ['end','daylight'].includes(phase)?'日常视角 · 睡莲湾':'蝙蝠 · 自动回声';
+    phase==='daylight'?'日常视角 · 睡莲湾':'蝙蝠 · 自动回声';
   $('task').textContent=phase==='hunt'&&routeStop>0?'可再捕捉，也可跟随':tasks[phase]||'';
   $('mode').textContent=greenhousePhase()?'温室 · 激光巡检':$('mode').textContent;
   $('count').textContent=greenhousePhase()?recordCount():'已捧起 '+foundCount+' 次';
 
 }
 function begin() {
-  reviewing=false;anomalyArrow.hidden=true;findingBubble.hidden=true;
+  reviewing=false;anomalyArrow.hidden=findingOutline.hidden=true;findingBubble.hidden=true;
+  cursorPosition={x:.5,y:.5};palm=null;
   resetFocus();$('plantLabels').replaceChildren();foundCount=routeStop=optionalWait=0;station=-1;scanning=chosenSign=null;pinch.reset(); explorer.set(0,0,0); house?.reset();
   insect.copy(locate(0).point);
   turnTo=yaw=0;tiltTo=pitch=0;
@@ -842,6 +977,7 @@ function applyTracking(kind,points,now){
       palm.x+=(nextPalm.x-palm.x)*weight;
       palm.y+=(nextPalm.y-palm.y)*weight;
     }else palm=nextPalm;
+    if(palm)cursorPosition=palm;
     lastHandAt=now;
     const indoors=greenhousePhase();
     const heldTarget=!menu && indoors && pinch.target===houseTarget() ? pinch.target : null;
@@ -866,40 +1002,35 @@ function applyTracking(kind,points,now){
   }
   drawPreview();
 }
-function catchAvailable(){return phase==='hunt'&&phaseTime>=900;}
+function catchAvailable(){
+  return phase==='hunt'&&phaseTime>=900&&pulse&&fireflyEchoStrength(insect,pulse,(gameTime-pulse.at)/1000)>.16;
+}
 const sunsetDuration=18400;
 const sunsetView=new THREE.Vector3(-8.1,1.15,-36);
 const duskFirefly=new THREE.Vector3(1.7,-.68,-5.4);
-const discoveryStart=new THREE.Vector3(1.75,-.79,-5.55);
+const lotusHeart=new THREE.Vector3(-.485,-.880,-3.955);
+const lotusLook=new THREE.Vector3(-.38,-.84,-4.12);
 function echoActive(){
   return ['firstEcho','discovery','hunt','found','flight'].includes(phase);
 }
 function startFlight(){
   flightStart.copy(insect);
+  flightDirection.set(0,0,0);
   routeStop++;
   if(routeStop===targetCount)loadCabin().catch(console.warn);
   destination.copy(routeStop<targetCount?locate(routeStop).point:pilotLamp);
   changePhase('flight');
-  nextEcho=gameTime;
+  pulse=null;
+  nextEcho=gameTime+1350;
 }
 function captureFirefly(){
   foundCount++;heldOpen=0;handGone=0;
-  if(screen&&palm){
-    const spark=document.createElement('i');spark.className='caughtGlow';
-    spark.style.left=screen.x*100+'%';spark.style.top=screen.y*100+'%';
-    $('experience').appendChild(spark);
-    const motion=spark.animate([
-      {transform:'translate(-50%,-50%) scale(1)',opacity:1},
-      {transform:'translate(calc(-50% + '+((palm.x-screen.x)*innerWidth)+'px),calc(-50% + '+((palm.y-screen.y)*innerHeight)+'px)) scale(.45)',opacity:.25}
-    ],{duration:240,easing:'ease-out'});
-    motion.onfinish=()=>spark.remove();
-  }
   changePhase('found');note(0,760,.13,.17);note(.14,1110,.22,.15);
 }
 const handWorld=new THREE.Vector3();
 function underPalm(depth){
-  const p=palm||{x:.5,y:.55};
-  handWorld.set(2*p.x-1,1-2*p.y,.5).unproject(camera).sub(camera.position).normalize();
+  const p=palm||cursorPosition;
+  handWorld.set(2*p.x-1,1-2*p.y*innerHeight/viewHeight,.5).unproject(camera).sub(camera.position).normalize();
   return handWorld.multiplyScalar(depth).add(camera.position);
 }
 function advanceBay(dt){
@@ -908,23 +1039,29 @@ function advanceBay(dt){
     explorer.set(1.62*travel,.13*Math.sin(Math.PI*travel),-2.72*travel);
     keepDockClear(explorer);
     headingTo(sunsetView);
+    const towardLotus=THREE.MathUtils.smoothstep(phaseTime,12400,17700);
+    if(towardLotus>0){
+      const sunsetYaw=turnTo,sunsetPitch=tiltTo;
+      headingTo(lotusLook);
+      turnTo=THREE.MathUtils.lerp(sunsetYaw,turnTo,towardLotus);
+      tiltTo=THREE.MathUtils.lerp(sunsetPitch,tiltTo,towardLotus);
+    }
     insect.copy(duskFirefly);
     insect.x+=.68*Math.sin((phaseTime-11000)*.00085);
     insect.y+=.16*Math.sin(phaseTime*.002);
+    insect.lerp(lotusHeart,THREE.MathUtils.smoothstep(phaseTime,14500,17600));
     if(phaseTime>=sunsetDuration+1000){
-      insect.copy(locate(0).point);
-      echo=1;
       changePhase('firstEcho');
       nextEcho=gameTime;
     }
   }else if(phase==='firstEcho'){
-    if(pulse && gameTime-pulse.at>=Math.max(2100,(pulse.marker.delay+1.0)*1000)){
-      insect.copy(discoveryStart);
+    headingTo(lotusLook);
+    if(pulse && gameTime-pulse.at>=Math.max(1350,(pulse.marker.delay+.54)*1000)){
       changePhase('discovery');
     }
   }else if(phase==='discovery'){
     const t=THREE.MathUtils.smoothstep(phaseTime,0,2700);
-    insect.lerpVectors(discoveryStart,locate(0).point,t);
+    insect.lerpVectors(lotusHeart,locate(0).point,t);
     insect.y+=.37*Math.sin(Math.PI*t);
     headingTo(insect);
     if(phaseTime>=2700)changePhase('hunt');
@@ -951,7 +1088,10 @@ function advanceBay(dt){
     if(phaseTime>=1050 && (heldOpen>=.23||handGone>1.7))startFlight();
   }else if(phase==='flight'){
     const t=clamp(phaseTime/4400,0,1);
-    insect.lerpVectors(flightStart,destination,t*t*(3-2*t));insect.y+=.44*Math.sin(Math.PI*t);
+    flightDirection.copy(insect);
+    insect.lerpVectors(flightStart,destination,t*(.7+t*(1.6-1.3*t)));
+    insect.y+=.44*Math.sin(Math.PI*t);
+    flightDirection.subVectors(insect,flightDirection);
     waypoint.copy(insect);waypoint.z=Math.min(explorer.z,waypoint.z+3.05);waypoint.y=0;
     explorer.lerp(waypoint,1-Math.exp(-dt*2));steer(explorer);keepDockClear(explorer);headingTo(insect);
     if(t===1){
@@ -971,7 +1111,7 @@ function advance(dt){
 
 
 function autoEcho(){
-  const marker=locate(Math.min(routeStop,targetCount-1),explorer,yaw,phase==='flight'?destination:insect);
+  const marker=locate(Math.min(routeStop,targetCount-1),explorer,yaw,insect);
   pulse={kind:phase==='flight'?'passage':'confirm',aim:2,marker,at:gameTime};
   nextEcho=gameTime+3000;
   note(0,1510,.085,.16);note(.22,700,.09,.055,-.3);
@@ -1070,47 +1210,42 @@ function drawSurvey(){
     action='前往上行门';
   }else if(phase==='descent')hint='跟着巡检灯，沿玻璃步道下潜';
   else if(phase==='observe')hint='先看看花台边的铃兰';
-  else if(chosenSign){hint='看向标记并轻捏确认';action=chosenSign.name;}
-  else if(phase==='choose')hint='选一座花台，扫描植物并归档变化';
+  else if(chosenSign){hint='把手势光标移到标记上，轻捏确认';action=chosenSign.name;}
+  else if(phase==='choose')hint='选择花台，开始巡检';
   else if(p){
     const label=p.demo?p.kind:specimenLabel(p);
     if(p===viewed&&p.extra){
-      hint=(p.marked?'已归档 · ':'发现变异 · ')+label+' · '+p.finding[0];
-      if(!p.marked)action='归档这项发现';
+      hint=p.marked?'异常已记录 · 可以继续检查下一株':p===revealedFinding?'发现异常 · '+label+' · '+p.finding[0]:'发现异常 · 点击感叹号查看';
+      if(!p.marked&&revealedFinding!==p)action='记录异常';
     }else if(p.scanned&&!p.extra){
-      hint=label+' · 与旧记录相符';
+      hint='✓ '+label+' · 已检测，正常。可以选择下一株。';
     }else{
       hint=label+(p.demo?' · 轻捏开启巡检':' · 轻捏扫描，与旧记录比对');
       action=p.demo?'开启铃兰巡检':'扫描这株植物';
     }
-  }else hint=phase==='teach'?'看向铃兰，轻捏开启巡检':'看向植物名称，轻捏扫描';
+  }else hint=phase==='teach'?'把手势光标移到铃兰名称上，轻捏开启巡检':'把手势光标移到植物名称上，轻捏扫描';
   writeLabel($('surveyGoal'),done?'巡检完成':'温室巡检');
   writeLabel($('surveyHint'),hint);
   surveyPrimary.hidden=!action;
   writeLabel(surveyPrimary,action);
-  surveyCompare.hidden=!!scanning||!finding;
+  surveyCompare.hidden=!!scanning||!finding||viewed.marked;
   surveyCompare.disabled=changing;
-  writeLabel(surveyCompare,reviewing?'回到雷达对照':'用肉眼复看');
+  writeLabel(surveyCompare,reviewing?'回到雷达对照':viewed===revealedFinding?'用肉眼复看':'查看异常');
   $('surveyStatus').classList.toggle('hasFinding',!!finding);
   renderSurveyList();
 }
 function drawUI(now,dt,present){
   if(enableSound)enableSound.hidden=audio?.state!=='suspended';
-  const marker=$('marker'),handVisible=present&&palm;
+  const marker=$('marker');
   const trackingHint=present?'':facePoints && tracker.status(now)==='calibrating'?'正在校准视线，请看屏幕中央':'已暂停，正在等待人脸识别';
   if($('tracking').textContent!==trackingHint)$('tracking').textContent=trackingHint;
-  $('palm').hidden=!handVisible;
-  if(handVisible){$('palm').style.left=palm.x*100+'%';$('palm').style.top=palm.y*100+'%';}
-  $('palm').classList.toggle('holding',phase==='found');
-  $('palm').classList.toggle('reaching',phase==='hunt'&&ready);
-  $('palm').textContent=phase==='found'?'':'✧';
-  $('palmStatus').textContent=phase==='found'?'掌心有光':handVisible?'已看到手':'待伸手';
+  drawHandCursor();
+  $('palmStatus').textContent=phase==='found'?'已捧住萤火虫':present&&palm?'已看到手':'待伸手';
   $('maskEdge').style.opacity=greenhousePhase()?house.lensShade():0;
   marker.hidden=true;
-  $('aimDot').hidden=true;
   if(now-lastMapAt>=100){drawMap();lastMapAt=now;}
   if(!present){
-    if(anomalyArrow)anomalyArrow.hidden=true;
+    anomalyArrow.hidden=findingOutline.hidden=true;
     findingBubble.hidden=true;
     focusPlant=chosenSign=nextHouseFocus=null;focusAge=nextHouseFocusAge=0;
     if(greenhousePhase()){house.setFocus(null);drawSurvey();}
@@ -1119,26 +1254,26 @@ function drawUI(now,dt,present){
   if(greenhousePhase()){
     $('mode').textContent=house.radar.visible?'激光雷达 · 点云视野':'温室 · 日常视野';
     observeBeds(dt);
-    drawSurvey();
     placeFindingBubble();
+    drawSurvey();
   }
   drawPinchRing(now,greenhousePhase() && (controlAt(palm)||houseTarget()));
   const target=chosenSign?.point||(focusPlant?plantPoint(focusPlant):insect);
   screen=projectTarget(target);
   let hint='';
-  if(phase==='daylight')hint=phaseTime<9000?'夕阳正在落下，沿着湖岸看看':phaseTime<14500?'太阳沉到岸线后，水边有一点光':'夜色渐深，岸边的路慢慢隐去';
-  if(phase==='firstEcho')hint='夜色遮住了湖岸，听听蝙蝠的第一声回响';
-  if(phase==='discovery')hint='水边有一点光，跟着它看';
-  if(phase==='hunt')hint=!catchAvailable()?'它正在落下':ready?'手指轻轻合拢，像捧住一点光':gameTime<missUntil?'再张开手，让掌心光标靠近它':
+  if(phase==='daylight')hint=phaseTime<9000?'夕阳正在落下，沿着湖岸看看':phaseTime<15500?'太阳沉到岸线后，水边有一点光':'花瓣间有一点微光';
+  if(phase==='firstEcho')hint=pulse&&(gameTime-pulse.at)/1000>=pulse.marker.delay?'回声扫过花心':'听听蝙蝠的第一声回响';
+  if(phase==='discovery')hint='回声勾出了萤火虫的轮廓';
+  if(phase==='hunt')hint=phaseTime<900?'它正在落下':!catchAvailable()?'等回声照出萤火虫，再伸手靠近':ready?'手指轻轻合拢，捧住萤火虫':gameTime<missUntil?'再张开手，让掌心光标靠近它':
     routeStop===0?'手放在脸侧或胸前，把掌心光标移近萤火虫':'再捧一次，或放下手跟它走';
-  if(phase==='found')hint=phaseTime<1050?'看看掌心的光，轻轻移动你的手':'张开手，让萤火虫飞出去';
-  if(phase==='flight')hint=routeStop===1&&phaseTime<2500?'蝙蝠用回声辨认水岸 · 跟着回声与光迹走':'跟着光迹，听回声掠过湖面';
+  if(phase==='found')hint=phaseTime<1050?'看看掌心里的萤火虫，轻轻移动你的手':'张开手，让萤火虫飞出去';
+  if(phase==='flight')hint='松手后，跟着萤火虫尾端的光点前进';
   if(phase==='end')hint='萤火虫飞向巡检灯，跟着它去看看';
   $('guideText').textContent=hint;
-  const related=['discovery','hunt','flight','end','descent'].includes(phase);
-  if(related){
+  const guideOffscreen=!screen.inside&&['hunt','flight','end','descent'].includes(phase);
+  if(guideOffscreen||(phase==='hunt'&&ready)){
     marker.hidden=false;
-    marker.className=[screen.inside?'':'edge',ready?'ready':'',phase==='flight'?'flying':''].join(' ');
+    marker.className=[screen.inside?'':'edge',ready?'ready':'',['firstEcho','discovery','hunt','found'].includes(phase)?'echoMarker':''].join(' ');
     marker.style.left=screen.x*100+'%';marker.style.top=screen.y*100+'%';
     $('arrow').hidden=screen.inside;
     $('arrow').style.transform='rotate('+(screen.angle||0)+'deg)';
@@ -1148,11 +1283,17 @@ function drawUI(now,dt,present){
   const echoAge=pulse?(gameTime-pulse.at)/1000:-1;
   $('echoStatus').textContent=listening&&echoAge>=0?
     echoAge<.48?'回声发出':echoAge<pulse.marker.delay?'声波掠过水面':echoAge<pulse.marker.delay+1.05?'回声返回 · '+(pulse.marker.name||'前方'):'':'';
-  if(!$('aimDot').hidden){
-    const eye=eyes.point;
-    $('aimDot').style.left=(.5+clamp((eye?.x??.5)-.5,-.35,.35)*.55)*100+'%';
-    $('aimDot').style.top=(.5+clamp((eye?.y??.5)-.5,-.3,.3)*.6)*100+'%';
-  }
+}
+
+function drawHandCursor(){
+  const cursor=$('palm');
+  cursor.hidden=$('experience').hidden||!$('intro').hidden;
+  cursor.style.left=cursorPosition.x*100+'%';
+  cursor.style.top=cursorPosition.y*100+'%';
+  cursor.classList.toggle('idleHand',!palm);
+  cursor.classList.toggle('holding',phase==='found'&&!menu);
+  cursor.classList.toggle('reaching',phase==='hunt'&&ready&&!menu);
+  cursor.textContent=phase==='found'&&!menu?'':'✧';
 }
 
 
@@ -1172,8 +1313,7 @@ function frame(now){
   if(menu){
     $('tracking').textContent=present?'':'正在等待人脸识别，请看向屏幕中央';
     drawPinchRing(now,controlAt(palm));
-    $('palm').hidden=!present||!palm;
-    if(palm){$('palm').style.left=palm.x*100+'%';$('palm').style.top=palm.y*100+'%';}
+    drawHandCursor();
     return;
   }
   if(present && !enteringHouse && $('intro').hidden){
@@ -1188,7 +1328,7 @@ function frame(now){
   const gaze=eyes.point;
   const touring=phase==='daylight'||phase==='firstEcho';
   const catching=phase==='hunt'||phase==='found';
-  const eyeWeight=indoors?.64:touring?.88:catching?.29:.42;
+  const eyeWeight=indoors?.48:touring?.88:catching?.16:.42;
   const gazeRange=phase==='firstEcho'?.53:touring?1-0.42*THREE.MathUtils.smoothstep(phaseTime,3100,8400):1;
   const headWeight=indoors?.15:touring?.08:catching?.23:.56;
   const lookYaw=headWeight*quietLook(headYaw,.10,1.45)+gazeRange*quietLook(.5-(gaze?.x??.5),indoors?.14:.09,.46)*1.55*eyeWeight;
@@ -1196,7 +1336,10 @@ function frame(now){
   const selected=focusPlant||chosenSign;
   const aiming=indoors && selected && !scanning;
   // Keep the camera stable while the hand confirms the selected card.
-  const settle=(aiming && (focusAge<.45 || pinch.target===selected))
+  const overAnomaly=indoors&&(hitControl('anomalyMarker',palm)||hitControl('findingRecord',palm)||
+    anomalyArrow.matches(':hover, :focus-visible')||findingRecord.matches(':hover, :focus-visible'));
+  const settlingPinch=indoors&&['anomalyMarker','findingRecord'].includes(pinch.target);
+  const settle=overAnomaly||settlingPinch||(aiming && (focusAge<.45 || pinch.target===selected))
     || (indoors && (house.changingView()||scanning||reviewing)) || (phase==='hunt' && ready);
   if(!settle){
     yaw=followAngle(yaw,turnTo+lookYaw,dt,indoors?(aiming?.30:.58):catching?.42:.92);
@@ -1209,11 +1352,12 @@ function frame(now){
   const listening=echoActive();
   if(present && listening && !['found','discovery'].includes(phase) && gameTime>=nextEcho &&
       (phase!=='firstEcho'||!pulse))autoEcho();
-  const dusk=phase==='daylight'?clamp((phaseTime-1300)/(sunsetDuration-1300),0,1):0;
-  if(phase==='daylight')echo=THREE.MathUtils.smoothstep(dusk,.60,1);
-  else if(present)echo+=((listening||phase==='end'||phase==='descent'?1:0)-echo)*(1-Math.exp(-frameSeconds*2.3));
+  const night=listening||phase==='end'||phase==='descent';
+  const dusk=phase==='daylight'?.87*clamp((phaseTime-1300)/(sunsetDuration-1300),0,1):night?.87:0;
+  if(phase==='daylight')echo=.39*THREE.MathUtils.smoothstep(dusk,.56,.87);
+  else if(present)echo+=((night?1:0)-echo)*(1-Math.exp(-frameSeconds*(phase==='firstEcho'?4.7:2.3)));
   const age=pulse?(gameTime-pulse.at)/1000:-1;
-  updatePond(gameTime/1000,echo,age,insect,started?1:0,listening?pulse:null,camera,phase=== 'hunt'?phaseTime/1000:-1,phase,phaseTime/1000,true,dusk);
+  updatePond(gameTime/1000,echo,age,insect,started?1:0,listening?pulse:null,camera,phase=== 'hunt'?phaseTime/1000:-1,phase,phaseTime/1000,dusk,flightDirection);
   const submerged=greenhousePhase() && explorer.y < -1.65;
   scene.fog=submerged?house.waterFog:null;
   if(house?.room.visible){

@@ -31,16 +31,13 @@ h1{font:400 58px SimSun,serif;margin:0}.privacy,.camera-legend,#count{font-size:
 #guideText{bottom:7vh;padding:9px 17px;color:#fff6de;background:#152c33ed;border:1px solid #c1ded34a;border-radius:18px;font:500 clamp(13px,1.18vw,18px)/1.5 "Microsoft YaHei UI",sans-serif;max-width:49vw;z-index:3}
 #echoStatus{top:12vh;font-size:12px;color:#c5f4ee;text-shadow:0 1px 5px #071b23}
 #guideText:empty,#echoStatus:empty{display:none}
-#aimDot{position:fixed;width:7px;height:7px;background:#ffffd8;border-radius:50%;box-shadow:0 0 0 3px #17372f77;transform:translate(-50%,-50%);pointer-events:none}
 .plantLabel{transform:translate(-50%,20px);border:1px solid #9cc7b57a;transition:background .15s,color .15s;font-size:clamp(11px,1vw,15px)}
 .plantLabel.selected{background:#e7e8bd;color:#213c3c;text-shadow:none;box-shadow:0 0 11px #f5efb77a}
-#marker.flying #ring{width:10px;height:10px;left:-5px;top:-5px;border:0;box-shadow:none}
-#palm.holding{width:49px;height:49px;border:0;background:radial-gradient(ellipse,#fff4aa 3%,#ffd674 13%,#efa74088 35%,transparent 67%);box-shadow:none;animation:held-breath 1.2s ease-in-out infinite}
-#palm.holding::before,#palm.holding::after{content:"";position:absolute;width:5px;height:15px;top:4px;left:17px;background:linear-gradient(transparent,#ffe6a4);border-radius:80%;transform:rotate(-14deg)}
-#palm.holding::after{left:26px;transform:rotate(17deg)}
+#palm.idleHand{opacity:.52;box-shadow:none}
+#palm.holding{width:clamp(54px,9vmin,80px);height:clamp(54px,9vmin,80px);border:1px solid #edd6a966;background:none;box-shadow:0 0 14px #edbd731b}
+#marker.echoMarker #ring{border-color:#a4cbe9;box-shadow:none}
+#marker.echoMarker #arrow{filter:grayscale(1) sepia(.25) hue-rotate(160deg);box-shadow:none}
 #palm.reaching{background:#ffc96044;box-shadow:0 0 18px #ffc35c}
-.caughtGlow{position:fixed;width:24px;height:24px;border-radius:50%;background:radial-gradient(circle,#fff3af,#ffc96480 35%,transparent 70%);pointer-events:none;z-index:5}
-@keyframes held-breath{50%{filter:brightness(1.3);scale:1.08}}
 #guideText.pinchDemo::before,#guideText.pinchDemo::after{content:"";position:absolute;width:7px;height:14px;background:#f6d9a1;border-radius:6px;top:-19px;left:calc(50% - 8px);transform-origin:50% 100%;animation:pinch-motion 1.55s ease-in-out infinite}
 #guideText.pinchDemo::after{left:calc(50% + 2px);animation-name:pinch-other}
 @keyframes pinch-motion{0%,100%{transform:rotate(-24deg)}55%,72%{transform:rotate(18deg)}}
@@ -48,13 +45,23 @@ h1{font:400 58px SimSun,serif;margin:0}.privacy,.camera-legend,#count{font-size:
 @media(max-width:750px){#guideText{bottom:24vh;max-width:85vw;width:max-content}}
 
 
-/* Shift the interactive marker off the tissue and point back with a short line. */
-.anomalyArrow{position:fixed;z-index:5;width:32px;height:32px;display:grid;place-items:center;padding:0;
-  transform:translate(22px,-50%);border:1px solid #ffcb91;border-radius:50%;background:#241a18;color:#ffe6be;
-  box-shadow:0 0 10px #ffaa6c65;cursor:pointer;font:bold 17px/1 "Segoe UI",sans-serif}
-.anomalyArrow::before{content:"";position:absolute;right:100%;width:19px;border-top:1px solid #ffcb91}
-.anomalyArrow.markerLeft{transform:translate(-54px,-50%)}
+#findingOutline{position:fixed;z-index:3;pointer-events:none;overflow:visible}
+#findingOutline svg{display:block;width:100%;height:100%;overflow:visible}
+#findingEdge{fill:none;stroke:#ffd49a;stroke-width:1.65;stroke-dasharray:4 2;stroke-linejoin:round;
+  filter:drop-shadow(0 0 3px #ff9b50a8)}
+#findingOutline:has(+.anomalyArrow:is(:hover,:focus-visible,.hot,[aria-expanded="true"])) #findingEdge{
+  stroke:#fff0c5;stroke-width:1.7}
+.anomalyArrow{position:fixed;z-index:5;min-height:34px;display:flex;align-items:center;gap:5px;padding:3px 8px 3px 4px;
+  transform:translate(11px,-50%);border:1px solid #ffcb91;border-radius:20px;background:#30221c;color:#ffe6be;
+  box-shadow:0 2px 9px #2318139c;cursor:pointer;font:600 12px/1 "Segoe UI",sans-serif;white-space:nowrap}
+.anomalyIcon{display:grid;place-items:center;width:23px;height:23px;border-radius:50%;background:#ffcf8d;color:#351e13;font-size:16px}
+.anomalyArrow::before{content:"";position:absolute;right:100%;width:12px;border-top:1px dashed #ffcb91}
+.anomalyArrow.markerLeft{transform:translate(calc(-100% - 11px),-50%)}
 .anomalyArrow.markerLeft::before{left:100%;right:auto}
+.anomalyArrow:is(:hover,:focus-visible,.hot){background:#674129;color:#fff4db;box-shadow:0 0 10px #ffbc7b95}
+.findingAction{display:none}
+.anomalyArrow:not([aria-expanded="true"]):is(:hover,:focus-visible,.hot) #findingCue{visibility:hidden}
+.anomalyArrow:not([aria-expanded="true"]):is(:hover,:focus-visible,.hot) .findingAction{display:block;position:absolute;left:32px}
 
 .plantLabel.returnControl{transform:translate(-50%,0);padding:10px 16px;border-color:#e7c48a;background:#25313eee;z-index:5}
 
@@ -74,7 +81,7 @@ h1{font:400 58px SimSun,serif;margin:0}.privacy,.camera-legend,#count{font-size:
 .plantLabel{border-radius:12px;padding:5px 10px}
 .plantLabel.discovery{border:1px solid #b78e9a;color:#eed8df;background:#352b38f2}
 .plantLabel.discovery.selected{background:#dec1ca;color:#302630}
-@media(prefers-reduced-motion:reduce){#arrow,#palm.onTarget::before,#palm.holding,#guideText::before,#guideText::after{animation:none}}
+@media(prefers-reduced-motion:reduce){#arrow,#palm.onTarget::before,#guideText::before,#guideText::after{animation:none}}
 
 .survey-mode #world,.survey-mode .scrim,.survey-mode #maskEdge{height:calc(100% - var(--survey-space,0px));bottom:auto}
 .survey-mode .route{z-index:5}
@@ -89,11 +96,36 @@ h1{font:400 58px SimSun,serif;margin:0}.privacy,.camera-legend,#count{font-size:
 .specimenTag::before{content:"";position:absolute;top:50%;right:100%;width:14px;border-top:1px solid #cee3cb84}
 .specimenTag.tagLeft::before{right:auto;left:100%}
 .survey-mode .plantLabel.selected{color:#163132}
-#findingBubble{position:fixed;z-index:5;pointer-events:none;width:clamp(138px,19vw,208px);
-  padding:9px 11px;border:1px solid #deb784b3;border-radius:10px;background:#251f1aeb;color:#fff2df;
-  box-shadow:0 4px 17px #0c141a60;font-size:13px;line-height:1.48}
+.survey-mode .plantLabel.stationTag{font-size:clamp(15px,1.65vw,22px);font-weight:700;padding:6px 12px}
+.survey-mode .plantLabel.returnControl{font-size:clamp(12px,1.2vw,16px)}
+.survey-mode .plantLabel.specimenTag{font-size:clamp(11px,1.1vw,15px);font-weight:600}
+.specimenTag::after{content:attr(data-status);display:block;margin-top:2px;font-size:clamp(9px,.85vw,11px);font-weight:500;opacity:.82}
+.survey-mode .specimenTag.unchecked:not(.selected){background:#13262bed;border-color:#a8b8b57a;color:#e5edeb}
+.survey-mode .specimenTag.checkedNormal:not(.selected){background:#163c32ef;border-color:#83d0ab;color:#d1f8de}
+.survey-mode .plantLabel.hangingSign{transform:translate(-50%,-50%);padding:9px 16px;min-width:clamp(92px,11vw,144px);
+  background:#14303bed;border:1px solid #b8cebaba;color:#f2f4e7;box-shadow:0 4px 12px #0c293b86;z-index:4}
+.survey-mode .plantLabel.hangingSign.selected{background:#e6eccd;color:#18353b;text-shadow:none}
+.hangingSign::before{content:"";position:absolute;bottom:100%;left:50%;height:clamp(12px,3vh,24px);border-left:1px solid #bfd6cb9c}
+:is(.hangingSign,.crossSign)::after{content:"";position:absolute;top:calc(100% + 10px);left:calc(50% - 5px);width:10px;height:10px;
+  border-right:1.7px solid #e2ebd6;border-bottom:1.7px solid #e2ebd6;transform:rotate(45deg);pointer-events:none}
+.survey-mode .specimenTag.recorded{background:#3d3025f3;border-color:#e9ba79;color:#fff0d5}
+.survey-mode .specimenTag.checkedNormal{background:#193b33f0;border-color:#89c8a2;color:#d1f8de}
+.survey-mode .specimenTag:is(.recorded,.checkedNormal).selected{box-shadow:0 0 0 1px #f3e8bc,0 0 11px #f5efb750}
+.survey-mode .specimenTag:disabled{cursor:default}
+#findingBubble{position:fixed;z-index:6;width:clamp(188px,24vw,290px);padding:clamp(9px,1.35vw,17px);
+  border:1px solid #eabf808c;border-radius:14px;background:#132629f5;color:#f2f1e5;
+  box-shadow:0 8px 28px #06141c9c;font-size:clamp(11px,1.15vw,14px);line-height:1.43}
 #findingBubble strong,#findingBubble span{display:block}
-#findingBubble strong{color:#ffdc9f;font-size:14px;margin-bottom:2px}
+#findingStatus{color:#ffd18a;font-size:.88em;letter-spacing:.06em}
+#findingTitle{margin:4px 0 9px;font-size:clamp(14px,1.6vw,21px);line-height:1.26}
+.findingComparisons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-bottom:8px}
+.findingComparisons figure{margin:0;padding:3px 4px 5px;border-radius:7px;background:#0a1c23;border:1px solid #a7c5c449}
+.findingComparisons canvas{display:block;width:100%;aspect-ratio:1.53}
+.findingComparisons figcaption{text-align:center;color:#b7d7dc;font-size:.85em}
+.findingComparisons figure:last-child figcaption{color:#ffd48f}
+#findingRecord{display:block;width:100%;margin-top:10px;padding:7px 5px;border:1px solid #eccb97;border-radius:6px;
+  color:#242c28;background:#e3bd7b;font:inherit;font-weight:700;cursor:pointer}
+#findingRecord:is(:hover,:focus-visible,.hot){background:#f6dca9;outline:2px solid #ffe0a2;outline-offset:2px}
 #surveyDock{position:fixed;left:3vw;right:3vw;bottom:3vh;z-index:6;
   display:flex;flex-direction:column;gap:10px;color:#edf3e9;pointer-events:none}
 #surveyDock.listOpen{max-height:min(240px,48vh)}

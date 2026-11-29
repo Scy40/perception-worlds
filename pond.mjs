@@ -22,6 +22,13 @@ function travelTime(p, origin) {
   return Math.hypot(p.x - origin.x, (p.y - origin.y) * 0.52, p.z - origin.z) / SPEED;
 }
 
+export function fireflyEchoStrength(insect, pulse, age) {
+  if (!pulse || pulse.kind === 'miss' || age < 0 || age > ECHO_DURATION) return 0;
+  const elapsed = age - travelTime(insect, pulse.marker.origin) - .24;
+  return THREE.MathUtils.smoothstep(elapsed, 0, .14) *
+    (1 - THREE.MathUtils.smoothstep(elapsed, .42, 1.35));
+}
+
 function noise(seed) {
   const n = Math.sin(seed * 91.337 + 17.77) * 43758.5453123;
   return n - Math.floor(n);
@@ -114,8 +121,8 @@ const fragmentShader = String.raw`
   uniform vec3 uColor;
   uniform float uPattern, uReflectionPass, uPaintedLeaf, uWetLeaf, uOutlineInEcho;
   uniform sampler2D uReference;
-  uniform float uDusk, uGlow;
-  uniform vec3 uSun, uPerch;
+  uniform float uDusk;
+  uniform vec3 uSun;
   varying vec3 vP;
   varying vec3 vNormal;
   varying vec3 vLocal;
@@ -222,7 +229,6 @@ const fragmentShader = String.raw`
     float evening = smoothstep(0.0, 0.56, uDusk);
     day = mix(day, day * vec3(0.86, 0.57, 0.72) + vec3(0.18, 0.059, 0.017) * (diffuse + rim * 0.55), evening);
     night += vec3(0.030, 0.049, 0.085) * nearField * leaf * (rim * 0.56 + veins * 0.14);
-    night += vec3(0.19, 0.093, 0.027) * uGlow * (1.0 - smoothstep(0.11, 0.72, distance(vP, uPerch)));
     night = mix(night, vec3(0.0005, 0.0012, 0.0025), fog * 0.86);
     gl_FragColor = vec4(mix(day, night, uEcho), 1.0);
     #include <colorspace_fragment>
@@ -239,14 +245,14 @@ export function makePond({ reflections = true, compact = false } = {}) {
     painted.value = 1;
   }, undefined, () => console.warn('睡莲贴图未加载，继续使用程序生成的叶色。'));
   const uTime = { value: 0 }, uAge = { value: -1 }, uEcho = { value: 0 };
-  const uDusk = { value: 0 }, uGlow = { value: 0 };
+  const uDusk = { value: 0 };
   const uSun = { value: new THREE.Vector3(-0.26, 0.29, -1).normalize() };
   const uOrigin = { value: ORIGIN.clone() };
   const uAim = { value: 2 };
   const uHeading = { value: new THREE.Vector2(0, -1) };
   const uReflectionPass = { value: 0 };
   const uPerch = { value: ORIGIN.clone() }, uLanding = { value: 0 };
-  const shared = { uTime, uAge, uEcho, uOrigin, uAim, uHeading, uReflectionPass, uPerch, uLanding, uDusk, uSun, uGlow };
+  const shared = { uTime, uAge, uEcho, uOrigin, uAim, uHeading, uReflectionPass, uPerch, uLanding, uDusk, uSun };
 
   function material(color, pattern = 0, wind = 0, paintedLeaf = false, wetLeaf = false) {
     return new THREE.ShaderMaterial({
@@ -327,8 +333,8 @@ export function makePond({ reflections = true, compact = false } = {}) {
     fragmentShader: String.raw`
       ${wave}
       uniform float uTime;
-      uniform float uPassage, uDusk, uGlow;
-      uniform vec3 uSun, uPerch;
+      uniform float uPassage, uDusk;
+      uniform vec3 uSun;
       uniform float uReflect;
       uniform sampler2D uReflectedScene;
       uniform mat4 uReflectionProjection;
@@ -364,7 +370,6 @@ export function makePond({ reflections = true, compact = false } = {}) {
         day = mix(day, day * vec3(0.73, 0.52, 0.72), evening * 0.68);
         day += vec3(0.84, 0.32, 0.074) * pow(sunLane, 56.0) * (0.38 + 0.38 * r1 * r1)
           * evening * (1.0 - smoothstep(0.62, 0.85, uDusk));
-        night += vec3(0.084, 0.042, 0.015) * uGlow * (1.0 - smoothstep(0.02, 0.58, distance(p, uPerch.xz)));
         float nearWave = crest(vP, 0.0);
         float breaks = 0.38 + 0.62 * smoothstep(-0.15, 0.6, sin(p.x * 3.7 + p.y * 1.82) * cos(p.x * 2.3 - p.y * 0.6));
         float shore = smoothstep(1.9, 4.5, abs(p.x - 0.52));
@@ -921,52 +926,85 @@ export function makePond({ reflections = true, compact = false } = {}) {
     return new THREE.CanvasTexture(canvas);
   }
   const halo = haloTexture();
-  const bug = new THREE.Group();
-  const abdomen = new THREE.Mesh(new THREE.SphereGeometry(0.038, 18, 12),
-    new THREE.MeshBasicMaterial({ color: '#ffcc68', transparent: true, depthWrite: false }));
-  abdomen.scale.set(1, 0.83, 1.5);
-  abdomen.position.z = 0.037;
-  const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 8),
-    new THREE.MeshBasicMaterial({ color: '#784b43', transparent: true, depthWrite: false }));
-  thorax.position.z = -0.019;
-  const wingMaterial = new THREE.MeshBasicMaterial({
-    color: '#fee0ff', transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false,
+  const trail = Array.from({ length: 12 }, () => {
+    const mote = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: halo, color: '#ffb856', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    mote.name = 'fireflyTrail';
+    mote.visible = false;
+    scene.add(mote);
+    return { mote, born: -Infinity, y: 0 };
   });
+  const trailOrigin = new THREE.Vector3(), visibleFlightDirection = new THREE.Vector3();
+  let lastTrail = -Infinity, trailIndex = 0;
+
+  const bug = new THREE.Group();
+  bug.name = 'firefly';
+  const bodyMaterial = new THREE.MeshBasicMaterial({ color: '#342a24', transparent: true, depthWrite: false });
+  const wingMaterial = new THREE.MeshBasicMaterial({
+    color: '#544b3d', transparent: true, side: THREE.DoubleSide, depthWrite: false,
+  });
+  const tail = new THREE.Mesh(new THREE.SphereGeometry(0.020, 12, 8),
+    new THREE.MeshBasicMaterial({ color: '#ffdd85', transparent: true, depthWrite: false }));
+  tail.position.z = 0.080;
+  tail.scale.set(1.28, 0.78, 0.85);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: halo, color: '#ffc265', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  glow.position.copy(tail.position);
+  glow.scale.setScalar(0.27);
+
+  const outline = new THREE.LineBasicMaterial({ color: '#ffd89c', transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false });
+  const detailInk = outline.clone();
+  detailInk.color.set('#eaa04d');
+  const wings = [];
+  const normalParts = [tail, glow], echoParts = [];
+  bug.add(tail, glow);
+  for (const [radius, z, length] of [[0.038, 0.037, 1.5], [0.026, -0.019, 1]]) {
+    const body = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 10), bodyMaterial);
+    body.scale.set(1, 0.83, length);
+    body.position.z = z;
+    normalParts.push(body);
+    const rim = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(
+      Array.from({ length: 20 }, (_, i) => {
+        const angle = i / 20 * Math.PI * 2;
+        return V(radius * Math.cos(angle), 0, z + radius * length * Math.sin(angle));
+      })
+    ), outline);
+    echoParts.push(rim);
+    bug.add(body, rim);
+  }
   const wingShape = new THREE.Shape();
   wingShape.moveTo(0, 0);
   wingShape.bezierCurveTo(0.043, -0.023, 0.142, 0.03, 0.125, 0.055);
   wingShape.bezierCurveTo(0.10, 0.075, 0.041, 0.053, 0, 0);
-  const wings = [-1, 1].map(side => {
+  const wingSurface = new THREE.ShapeGeometry(wingShape, 12);
+  const wingEdge = new THREE.BufferGeometry().setFromPoints(wingShape.getPoints(12));
+  const wingVeins = new THREE.BufferGeometry().setFromPoints([
+    V(.008,.006,0), V(.065,.027,0), V(.065,.027,0), V(.119,.048,0),
+    V(.065,.027,0), V(.094,.058,0), V(.045,.019,0), V(.071,.045,0),
+  ]);
+  for (const side of [-1, 1]) {
     const hinge = new THREE.Group();
     hinge.position.x = side * 0.018;
     hinge.scale.x = side;
-    const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingShape, 12), wingMaterial);
-    wing.rotation.x = Math.PI * 0.26;
-    hinge.add(wing);
-    return hinge;
-  });
-  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: halo, color: '#ffa935', transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
-  }));
-  bug.add(abdomen, thorax, glow, ...wings);
-  scene.add(bug);
-
-  // Short wing-light trail, only along the active flight.
-  const trail=Array.from({length:7},(_,i)=>{
-    const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:halo,color:'#ffe6aa',transparent:true,depthTest:false,depthWrite:false}));
-    sprite.scale.setScalar(.15-i*.013);sprite.material.opacity=.52-i*.055;sprite.visible=false;
-    scene.add(sprite);return sprite;
-  });
-  let lastTrail=-Infinity;
-  const returnAccent = new THREE.Group();
-  const wingEcho = new THREE.SpriteMaterial({ map: halo, color: '#b3e3ff', transparent: true,
-    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false });
-  for (const side of [-1, 1]) {
-    const spark = new THREE.Sprite(wingEcho);
-    spark.renderOrder = 6;
-    returnAccent.add(spark);
+    const wing = new THREE.Mesh(wingSurface, wingMaterial);
+    const edge = new THREE.LineLoop(wingEdge, outline);
+    const veins = new THREE.LineSegments(wingVeins, detailInk);
+    wing.rotation.x = edge.rotation.x = veins.rotation.x = Math.PI * 0.26;
+    hinge.add(wing, edge, veins);
+    normalParts.push(wing);
+    echoParts.push(edge, veins);
+    wings.push(hinge);
+    bug.add(hinge);
   }
-  scene.add(returnAccent);
+  const bodyDetails = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([
+    V(-.031,0,.037), V(.031,0,.037), V(-.022,0,.064), V(.022,0,.064),
+  ]), detailInk);
+  echoParts.push(bodyDetails);
+  bug.add(bodyDetails);
+  scene.add(bug);
 
   const ray = new THREE.Raycaster();
   const sight = new THREE.Vector3();
@@ -1016,13 +1054,7 @@ export function makePond({ reflections = true, compact = false } = {}) {
       delay: travelTime(target.point, origin) + 0.24 };
   }
 
-  function update(seconds, amount, age, insect, visible, pulse, camera, landingAge, guidePhase, phaseAge, wingExposed, dusk = 0) {
-    if(guidePhase==='flight'){
-      if(seconds-lastTrail>.1 || seconds<lastTrail){
-        for(let i=trail.length-1;i>0;i--){trail[i].position.copy(trail[i-1].position);trail[i].visible=trail[i-1].visible;}
-        trail[0].position.copy(insect);trail[0].visible=true;lastTrail=seconds;
-      }
-    }else for(const sprite of trail)sprite.visible=false;
+  function update(seconds, amount, age, insect, visible, pulse, camera, landingAge, guidePhase, phaseAge, dusk = 0, flightDirection = null) {
     uPerch.value.copy(insect);
     uLanding.value = landingAge >= 0 && landingAge < 1 ? 3 * Math.sin(landingAge * 21) * Math.exp(-landingAge * 4) : 0;
     uTime.value = seconds;
@@ -1037,62 +1069,84 @@ export function makePond({ reflections = true, compact = false } = {}) {
       uHeading.value.copy(pulse.marker.heading);
     }
     staticLines.visible = livingLines.visible = pulsing && amount > 0.015;
-    const detected = pulse && pulse.kind !== 'miss' ? pulse.marker : null;
-    const elapsed = detected ? age - detected.delay : Infinity;
-    const confirmed = pulse?.kind === 'confirm';
-    const length = confirmed ? 1.46 : 1.12;
-    const firstReturn = elapsed >= 0 && elapsed < length
-      ? THREE.MathUtils.smoothstep(elapsed, 0, 0.13) * (1 - THREE.MathUtils.smoothstep(elapsed, length * 0.44, length))
-      : 0;
-    const afterglow = firstReturn || (detected && elapsed >= length ? 0.37 + 0.26 * Math.cos(elapsed * 4.2) : 0);
-    const departure = guidePhase === 'flight' ? Math.max(0, 1 - phaseAge / 1.25) : 0;
-    const response = guidePhase === 'end' ? amount : guidePhase === 'found' ? 1 : guidePhase === 'flight'
-      ? Math.max(departure, pulse?.kind === 'passage' ? afterglow : 0) : afterglow * (wingExposed ? 1 : 0.48);
-    const beacon = guidePhase==='end' ? visible * .62 : 0;
-    const searching = ['hunt','found','flight','discovery'].includes(guidePhase);
-    const returnVisible = searching || (confirmed && response > 0);
-    const perched=guidePhase==='hunt'&&phaseAge>=.9;
-    let intensity=beacon;
-    if(guidePhase==='daylight')intensity=.26*THREE.MathUtils.smoothstep(dusk,.55,.65)*(1-THREE.MathUtils.smoothstep(dusk,.78,.92));
-    if(guidePhase==='hunt')intensity=perched?.93+.07*Math.sin(seconds*3):.48+.15*Math.cos(seconds*7);
-    if(guidePhase==='discovery')intensity=(.77+.15*Math.sin(seconds*5))*THREE.MathUtils.smoothstep(phaseAge,0,.72);
-    if(guidePhase==='found')intensity=.24;
-    if(guidePhase==='flight')intensity=.44+.14*Math.sin(seconds*7)+.20*THREE.MathUtils.smoothstep(phaseAge,3.3,4.4);
-    if(guidePhase==='descent')intensity=.70+.08*Math.sin(seconds*5);
-    if(guidePhase==='observe')intensity=.48*(1-THREE.MathUtils.smoothstep(phaseAge,0,2.4));
-    uGlow.value = searching ? intensity : 0;
-    bug.visible = intensity > 0.014;
-    returnAccent.visible = searching && guidePhase!=='found' && firstReturn>.05;
-    if (bug.visible) {
-      bug.position.copy(returnVisible && detected && !guidePhase ? detected.point : insect);
-      bug.rotation.set(0.25 + Math.sin(seconds * 3.6) * 0.12, seconds * 1.6, Math.sin(seconds * 2.8) * 0.18);
-      for (const wing of wings) wing.rotation.z = Math.sin(seconds * (perched?6:64)) * (perched?.06:.51);
-      abdomen.material.color.set(perched?'#ffdf89':'#f9ce77');
-      thorax.material.color.set(returnVisible ? '#bedfff' : '#784b43');
-      glow.material.color.set(perched?'#ffc45e':'#efd096');
-      abdomen.material.depthTest = thorax.material.depthTest = wingMaterial.depthTest = glow.material.depthTest = !returnVisible;
-      abdomen.material.opacity = thorax.material.opacity = intensity;
-      wingMaterial.opacity = intensity * 0.91;
-      glow.material.opacity = intensity * (returnVisible ? 0.57 : 0.74);
-      glow.scale.setScalar(perched?.86+.07*Math.cos(seconds*3):.48+intensity*.18);
+    const echoView = ['firstEcho', 'discovery', 'hunt'].includes(guidePhase);
+    const flying = guidePhase === 'flight';
+    const held = guidePhase === 'found';
+    const nestled = guidePhase === 'daylight' && phaseAge >= 17.6;
+    const amongPetals = guidePhase === 'firstEcho';
+    let tailLight = 0;
+    if (guidePhase === 'daylight') {
+      tailLight = .64 * THREE.MathUtils.smoothstep(dusk, .46, .58);
+    } else if (flying || guidePhase === 'end') {
+      tailLight = .79;
+    } else if (guidePhase === 'descent') {
+      tailLight = .62 * (1 - THREE.MathUtils.smoothstep(phaseAge, 0, 2.4));
     }
-    if (returnAccent.visible) {
-      const beat = guidePhase ? phaseAge : elapsed;
-      returnAccent.position.copy(guidePhase ? insect : detected.point);
-      returnAccent.position.x += 0.06 * Math.sin(beat * 3.8);
-      returnAccent.position.y += 0.04 * Math.sin(beat * 6.4);
-      returnAccent.quaternion.copy(camera.quaternion);
-      const opening = guidePhase === 'found' ? THREE.MathUtils.smoothstep(phaseAge, 0.12, 0.55) : 1;
-      const span = 0.025 + opening * (0.073 + 0.021 * Math.cos(beat * 24));
-      returnAccent.children.forEach((spark, index) => {
-        spark.position.set((index * 2 - 1) * span, 0.025 * Math.sin(beat * 24), 0);
-        spark.scale.set(0.132, 0.086, 1);
-      });
-      wingEcho.opacity = response * (0.80 + 0.20 * Math.cos(beat * 24));
+    tailLight *= visible * (.38 + .62 * Math.pow(.5 + .5 * Math.sin(seconds * 6.4), 2));
+
+    const returning = fireflyEchoStrength(insect, pulse, age);
+    const struggling = held ? Math.pow(Math.max(0, Math.sin(phaseAge * 17)), 8) : 0;
+    const contour = returning * (amongPetals ? 1 : .90);
+    const ordinary = !echoView && tailLight > .014;
+    bug.visible = visible && (held || ordinary || (echoView && contour > .014));
+    if (bug.visible) {
+      bug.position.copy(insect);
+      if (held) {
+        bug.position.x += .010 * Math.sin(phaseAge * 29);
+        bug.position.y += .006 * Math.cos(phaseAge * 34);
+      }
+      bug.quaternion.copy(camera.quaternion);
+      if (flying && flightDirection?.lengthSq() > .000002) {
+        visibleFlightDirection.copy(flightDirection).transformDirection(camera.matrixWorldInverse);
+        bug.rotateZ(-Math.atan2(visibleFlightDirection.x, visibleFlightDirection.y));
+        bug.rotateX(.72);
+      } else {
+        bug.rotateX(-.72);
+        bug.rotateY(Math.sin(seconds * 2.1) * .38 + struggling * .26);
+      }
+      const perched = guidePhase === 'hunt' && phaseAge >= .9;
+      for (const wing of wings) wing.rotation.z = Math.sin(seconds * (perched ? 6 : held ? 53 : 42)) *
+        (perched ? .06 : .4 + .22 * struggling);
+      const size = held ? .56 : amongPetals || nestled ? .58 : flying
+        ? THREE.MathUtils.lerp(.49, .81, THREE.MathUtils.smoothstep(phaseAge, .15, 1.5)) : 1;
+      bug.scale.setScalar(size);
+      for (const part of normalParts) {
+        part.visible = held || (ordinary && (!nestled || part === tail || part === glow));
+      }
+      for (const part of echoParts) part.visible = echoView && (!amongPetals || part.isLineLoop);
+      bodyMaterial.color.set(held ? '#c99d69' : '#342a24');
+      bodyMaterial.opacity = .9;
+      wingMaterial.color.set(held ? '#ddd4bb' : '#6b614f');
+      wingMaterial.opacity = held ? .64 : .56;
+      tail.scale.set(flying ? .72 : 1.20, flying ? .58 : .78, flying ? .65 : .85);
+      tail.material.opacity = held ? .48 + struggling * .25 : tailLight;
+      glow.material.opacity = held ? .08 + struggling * .12 : tailLight * .74;
+      glow.scale.setScalar(held || nestled ? .17 : flying ? .155 : .23);
+      outline.color.set('#c9eaff');
+      outline.opacity = contour;
+      detailInk.color.set('#93c0da');
+      detailInk.opacity = contour * .38;
+    }
+    if (ordinary && !nestled && (flying || guidePhase === 'daylight') && seconds - lastTrail > .085) {
+      const point = trail[trailIndex];
+      point.born = lastTrail = seconds;
+      trailIndex = (trailIndex + 1) % trail.length;
+      point.mote.position.copy(bug.localToWorld(trailOrigin.copy(tail.position)));
+      point.y = point.mote.position.y;
+    }
+    for (const point of trail) {
+      const age = seconds - point.born;
+      point.mote.visible = !echoView && age >= 0 && age < .84;
+      if (point.mote.visible) {
+        const fade = 1 - age / .84;
+        point.mote.position.y = point.y + age * .045;
+        point.mote.scale.setScalar(.045 + .085 * fade);
+        point.mote.material.opacity = .72 * fade * fade;
+      }
     }
   }
 
   bug.traverse(o=>o.layers.enable(1));
-  bug.visible = returnAccent.visible = staticLines.visible = livingLines.visible = false;
+  bug.visible = staticLines.visible = livingLines.visible = false;
   return { scene, update, info, reflect, canSee, steer, targetCount: TARGETS.length };
 }
